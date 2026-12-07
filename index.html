@@ -224,7 +224,7 @@ main{
   flex:1;min-width:0;text-align:left;border:0;background:transparent;padding:10px 8px 10px 12px;
 }
 .session-title{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.session-sub{font-size:11px;color:var(--muted);margin-top:2px}
+.session-sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .session-del{
   border:0;background:transparent;color:var(--muted);font-size:12px;padding:10px 12px;min-height:40px;
 }
@@ -502,11 +502,19 @@ function when(ts){
 }
 
 // ---------- 会话 ----------
-function newSession(){
+function lastModel(){
+  try { return localStorage.getItem(LS.lastModel) || ''; } catch (e){ return ''; }
+}
+function shortModel(id){
+  var m = String(id || '').replace(/^claude-/, '');
+  if (m.length > 16) m = m.slice(0, 15) + '…';
+  return m;
+}
+function newSession(model){
   return {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     title: '新对话',
-    model: localStorage.getItem(LS.lastModel) || '',
+    model: model || lastModel() || '',
     messages: [],
     createdAt: Date.now(),
     updatedAt: Date.now()
@@ -525,7 +533,8 @@ function loadSessions(){
     state.sessions = data.sessions.map(function(s){
       s.messages = Array.isArray(s.messages) ? s.messages : [];
       s.title = s.title || '新对话';
-      s.model = s.model || '';
+      // 老会话没有 model 字段：回退到全局 lastModel，不报错
+      s.model = (typeof s.model === 'string' && s.model) ? s.model : lastModel();
       return s;
     });
     state.currentId = data.currentId || state.sessions[0].id;
@@ -581,7 +590,7 @@ function deleteSession(id){
   var target = null;
   state.sessions = state.sessions.filter(function(s){ if (s.id === id) target = s; return s.id !== id; });
   if (target && target.id === state.currentId){
-    if (!state.sessions.length) state.sessions.push(newSession());
+    if (!state.sessions.length) state.sessions.push(newSession(target.model));
     state.currentId = state.sessions[0].id;
   }
   persist(); renderSessions(); renderMessages(); updateModelBtn();
@@ -598,8 +607,7 @@ function newChat(){
   if (state.busy){ toast('等这条说完'); return; }
   var s = cur();
   if (!s.messages.length){ closeOverlays(); toast('已经在新的对话里了'); $('#input').focus(); return; }
-  var n = newSession();
-  n.model = s.model;
+  var n = newSession(s.model);
   state.sessions.unshift(n);
   state.currentId = n.id;
   persist(); renderSessions(); renderMessages(); updateModelBtn(); closeOverlays();
@@ -690,6 +698,21 @@ function defaultModel(){
   for (var i = 0; i < prefer.length; i++) if (ids.indexOf(prefer[i]) >= 0) return prefer[i];
   return ids[0] || '';
 }
+// 只补缺失/失效的会话模型，有效的不动
+function normalizeSessionModels(){
+  if (!state.models.length) return false;
+  var ids = state.models.map(function(m){ return m.id; });
+  var fallback = defaultModel();
+  var changed = false;
+  for (var i = 0; i < state.sessions.length; i++){
+    var ss = state.sessions[i];
+    if (!ss.model || ids.indexOf(ss.model) < 0){
+      ss.model = fallback;
+      changed = true;
+    }
+  }
+  return changed;
+}
 function loadModels(force){
   if (!state.key) return;
   $('#modelHint').textContent = '正在取列表…';
@@ -708,9 +731,8 @@ function loadModels(force){
       state.models = ids.map(function(id){ return { id: id }; });
       state.modelsAt = Date.now();
       writeLS(LS.models, { tail: state.key.slice(-6), at: state.modelsAt, ids: ids });
-      var s = cur();
-      if (!s.model || ids.indexOf(s.model) < 0) s.model = defaultModel();
-      persist(); updateModelBtn(); renderModelList();
+      if (normalizeSessionModels()) persist();
+      updateModelBtn(); renderModelList(); renderSessions();
       $('#modelHint').textContent = '';
       hideKeyError();
     })
@@ -730,9 +752,9 @@ function setModel(id){
   var s = cur();
   s.model = id;
   s.updatedAt = Date.now();
-  try { localStorage.setItem(LS.lastModel, id); } catch (e){}
   persist();
   updateModelBtn();
+  renderSessions();
   closeOverlays();
   if (hasPendingImage() && !modelLooksVision(id)) toast('这个模型看不了图，换一个再发');
 }
@@ -842,6 +864,8 @@ function renderSessions(){
   sorted.forEach(function(s){
     var row = document.createElement('div');
     row.className = 'session' + (s.id === state.currentId ? ' active' : '');
+    row.dataset.id = s.id;
+    row.dataset.model = s.model || '';
     var btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'session-main';
@@ -852,7 +876,10 @@ function renderSessions(){
     sub.className = 'session-sub';
     var n = 0;
     for (var i = 0; i < s.messages.length; i++) if (s.messages[i].role === 'user') n++;
-    sub.textContent = n + ' 条 · ' + when(s.updatedAt);
+    var bits = [n + ' 条', when(s.updatedAt)];
+    if (s.model) bits.push(shortModel(s.model));
+    sub.textContent = bits.join(' · ');
+    sub.title = s.model || '';
     btn.appendChild(t);
     btn.appendChild(sub);
     btn.addEventListener('click', function(){ switchSession(s.id); });
@@ -1467,7 +1494,8 @@ function bind(){
   $('#btnClear').addEventListener('click', clearCurrent);
   $('#btnClearAll').addEventListener('click', function(){
     if (!confirm('把全部聊天记录都清掉？')) return;
-    state.sessions = [newSession()];
+    var prevModel = cur().model;
+    state.sessions = [newSession(prevModel)];
     state.currentId = state.sessions[0].id;
     persist(); renderSessions(); renderMessages(); updateModelBtn();
     toast('清干净了');
@@ -1690,12 +1718,9 @@ function init(){
   renderSessions();
   renderMessages();
   setupPWA();
-  if (state.models.length && !cur().model){
-    cur().model = defaultModel();
-    persist();
-    updateModelBtn();
-    renderModelList();
-  }
+  if (normalizeSessionModels()) persist();
+  updateModelBtn();
+  renderSessions();
   window.addEventListener('online', function(){ toast('网络回来了'); });
   window.addEventListener('offline', function(){ toast('手机断网了'); });
 }
