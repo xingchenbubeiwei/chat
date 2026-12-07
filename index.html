@@ -224,6 +224,17 @@ main{
 }
 .welcome-card .fine{font-size:12px;margin-top:14px;color:#a2a8a2}
 
+/* key 输入：不用 password（安卓会弹安全键盘、禁粘贴），能遮就遮 */
+.keyrow{display:flex;gap:8px;align-items:stretch;margin:6px 0 10px}
+.keyrow input{flex:1 1 auto;min-width:0;width:auto;margin:0}
+.keyrow .pastebtn{
+  flex:0 0 auto;width:auto;margin:0;border:1px solid var(--line);background:var(--panel);
+  border-radius:12px;padding:0 14px;font-size:14px;font-weight:600;color:var(--accent-ink);
+  min-height:48px;white-space:nowrap;
+}
+.keyrow .pastebtn:active{background:var(--accent-soft)}
+.secret{-webkit-text-security:disc}
+
 /* 小提示 */
 #toast{
   position:fixed;left:50%;bottom:calc(100px + env(safe-area-inset-bottom));transform:translate(-50%,10px);
@@ -329,7 +340,10 @@ main{
     <div class="set-block">
       <div class="set-label">key</div>
       <div id="keyState" class="muted" style="font-size:13px">还没填</div>
-      <input id="keyInput" type="password" placeholder="粘贴新的 key" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="keyrow">
+        <input id="keyInput" class="secret" type="text" placeholder="粘贴新的 key" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="button" class="pastebtn" data-paste="keyInput">粘贴</button>
+      </div>
       <div class="row">
         <button id="btnSaveKey">保存</button>
         <button id="btnClearKey" class="ghost">清空 key</button>
@@ -353,9 +367,13 @@ main{
     </div>
     <h1>先填一个 key</h1>
     <p>有 key 才能跟模型说话。<br>它只存在这台手机上。</p>
-    <input id="welcomeKey" type="password" placeholder="把 key 粘贴到这里" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="keyrow">
+      <input id="welcomeKey" class="secret" type="text" placeholder="把 key 粘贴到这里" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="button" class="pastebtn" data-paste="welcomeKey">粘贴</button>
+    </div>
     <button id="welcomeSave">开始聊天</button>
     <p class="fine">从给你这个网页的人那里拿 key。填错了随时能换。</p>
+    <p class="fine">安卓提示：如果弹安全键盘，点上面的「粘贴」按钮</p>
   </div>
 </div>
 
@@ -550,6 +568,38 @@ function clearKey(){
   try { localStorage.removeItem(LS.key); } catch (e){}
   updateKeyState();
   toast('key 清掉了');
+}
+// 扫码/带链接进来：#key=xxxx，存下来并把 hash 抹掉
+function takeKeyFromHash(){
+  var h = location.hash || '';
+  if (h.indexOf('#key=') !== 0) return false;
+  var raw = h.slice(5);
+  try { raw = decodeURIComponent(raw); } catch (e){}
+  raw = raw.replace(/\s+/g, '');
+  try { history.replaceState(null, '', location.pathname + location.search); }
+  catch (e){ try { location.hash = ''; } catch (e2){} }
+  if (!raw) return false;
+  state.key = raw;
+  try { localStorage.setItem(LS.key, raw); } catch (e){}
+  return true;
+}
+// 只在用户点“粘贴”时读剪贴板
+function pasteFromClipboard(input){
+  if (!input) return;
+  function fallback(){ toast('长按输入框，选「粘贴」'); }
+  if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function'){ fallback(); return; }
+  var p;
+  try { p = navigator.clipboard.readText(); }
+  catch (e){ fallback(); return; }
+  if (!p || typeof p.then !== 'function'){ fallback(); return; }
+  p.then(function(t){
+    t = (t || '').trim();
+    if (!t){ toast('剪贴板是空的，先复制 key'); return; }
+    input.value = t;
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (e){}
+    toast('粘贴好了');
+    input.focus();
+  }).catch(function(){ fallback(); });
 }
 
 // ---------- 模型 ----------
@@ -983,6 +1033,11 @@ function bind(){
   $('#welcomeSave').addEventListener('click', function(){
     saveKey($('#welcomeKey').value);
   });
+  $all('[data-paste]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      pasteFromClipboard(document.getElementById(btn.getAttribute('data-paste')));
+    });
+  });
   $('#welcomeKey').addEventListener('keydown', function(e){
     if (e.key === 'Enter'){ e.preventDefault(); saveKey($('#welcomeKey').value); }
   });
@@ -1049,7 +1104,8 @@ function setupPWA(){
 
 // ---------- 起来 ----------
 function init(){
-  try { state.key = localStorage.getItem(LS.key) || ''; } catch (e){ state.key = ''; }
+  takeKeyFromHash();
+  try { if (!state.key) state.key = localStorage.getItem(LS.key) || ''; } catch (e){ if (!state.key) state.key = ''; }
   loadCachedModels();
   loadSessions();
   bind();
