@@ -1,0 +1,6 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1",
+  "apk": "https://github.com/xingchenbubeiwei/chat/releases/download/apk-v1.1/chat-1.1.apk",
+  "notes": "加了文档上传、导出 Markdown、我的文件、页面自动刷新、App 自更新。"
+}
