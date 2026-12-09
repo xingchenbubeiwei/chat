@@ -1,6 +1,6 @@
 {
-    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/apk-v1.3/chat-1.3.apk",
-    "versionCode":  4,
-    "versionName":  "1.3",
-    "notes":  "我的文件里可手动检查更新；修了更新检查的一天一次闸。"
+    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/apk-v1.4/chat-1.4.apk",
+    "versionCode":  5,
+    "versionName":  "1.4",
+    "notes":  "打开更快：页面走本地缓存，不再每次重下。"
 }
