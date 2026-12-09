@@ -1,6 +1,6 @@
 {
-    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/alin-v1.2/alin-1.2.apk",
-    "versionCode":  3,
-    "versionName":  "1.2",
-    "notes":  "更新时能看到下载进度，可以取消。"
+    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/alin-v1.3/alin-1.3.apk",
+    "versionCode":  4,
+    "versionName":  "1.3",
+    "notes":  "锁屏/切后台也能收消息并弹通知。"
 }
