@@ -1,6 +1,6 @@
 {
-    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/apk-v1.5/chat-1.5.apk",
-    "versionCode":  6,
-    "versionName":  "1.5",
-    "notes":  "更新时能看到下载进度，可以取消。"
+    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/apk-v1.6/chat-1.6.apk",
+    "versionCode":  7,
+    "versionName":  "1.6",
+    "notes":  "前台服务保活 + 通知开关（无服务端，后台收消息不可用）。"
 }
