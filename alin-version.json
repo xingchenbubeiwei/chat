@@ -1,6 +1,6 @@
 {
-    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/alin-v1.1/alin-1.1.apk",
-    "versionCode":  2,
-    "versionName":  "1.1",
-    "notes":  "加了自更新：启动自动查、菜单可手动查。"
+    "apk":  "https://github.com/xingchenbubeiwei/chat/releases/download/alin-v1.2/alin-1.2.apk",
+    "versionCode":  3,
+    "versionName":  "1.2",
+    "notes":  "更新时能看到下载进度，可以取消。"
 }
