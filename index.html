@@ -110,6 +110,7 @@ main{
   display:block;margin-top:8px;border:1px solid #e6bdb6;background:#fff;color:#8f3228;
   border-radius:999px;padding:5px 12px;font-size:13px;font-weight:600;
 }
+.errline{font-size:12px;color:#b4453a;margin-top:6px;line-height:1.45}
 
 /* 输入区 */
 #composer{
@@ -454,7 +455,9 @@ var state = {
   busy: false,
   ctrl: null,
   stick: true,
-  pending: []
+  pending: [],
+  userStopped: false,
+  offlineAt: 0
 };
 window.__mm = state;
 window.__mmStats = null;
@@ -471,6 +474,7 @@ function writeLS(k, v){
   try { localStorage.setItem(k, JSON.stringify(v)); }
   catch (e){ toast('手机上存不下了，清一点旧记录'); console.warn('localStorage', e); }
 }
+function sleep(ms){ return new Promise(function(resolve){ setTimeout(resolve, ms); }); }
 var toastTimer = null;
 function toast(msg){
   var t = $('#toast');
@@ -532,6 +536,20 @@ function loadSessions(){
   if (data && Array.isArray(data.sessions) && data.sessions.length){
     state.sessions = data.sessions.map(function(s){
       s.messages = Array.isArray(s.messages) ? s.messages : [];
+      // 上次没走完的流：重开时直接标成中断，不能停在「正在想」
+      for (var mi = 0; mi < s.messages.length; mi++){
+        var mm = s.messages[mi];
+        if (!mm || mm.role !== 'assistant') continue;
+        if (mm.streaming){
+          mm.streaming = false;
+          mm.phase = 'failed';
+          mm.error = '连接中断（已收到 ' + ((mm.content || '').length) + ' 字）·';
+          mm.retryable = true;
+          mm.status = '';
+        } else if (mm.error && mm.retryable === undefined){
+          mm.retryable = true;
+        }
+      }
       s.title = s.title || '新对话';
       // 老会话没有 model 字段：回退到全局 lastModel，不报错
       s.model = (typeof s.model === 'string' && s.model) ? s.model : lastModel();
@@ -819,12 +837,14 @@ function messageEl(m, i){
   bubble.className = 'bubble';
   var text = document.createElement('span');
   text.className = 'text';
-  if (m.error && !m.content){
-    text.textContent = '⚠ ' + m.error;
+  if (m.content){
+    text.textContent = m.content;
+  } else if (m.streaming){
+    text.textContent = m.status || '正在想…';
     text.classList.add('thinking');
-  } else {
-    text.textContent = m.content || (m.streaming ? '正在想…' : '');
-    if (!m.content && m.streaming) text.classList.add('thinking');
+  } else if (m.role === 'assistant' && m.stopped){
+    text.textContent = '已停止';
+    text.classList.add('thinking');
   }
   bubble.appendChild(text);
   if (m.attachments && m.attachments.length){
@@ -834,20 +854,25 @@ function messageEl(m, i){
     bubble.appendChild(al);
   }
   if (m.error && m.role === 'assistant'){
-    var btn = document.createElement('button');
-    btn.className = 'retry';
-    btn.type = 'button';
-    btn.textContent = '再试一次';
-    btn.addEventListener('click', retryLast);
-    bubble.appendChild(btn);
+    var err = document.createElement('div');
+    err.className = 'errline';
+    err.textContent = '⚠ ' + m.error + (m.retryable ? ' ' : '');
+    bubble.appendChild(err);
+    if (m.retryable){
+      var btn = document.createElement('button');
+      btn.className = 'retry';
+      btn.type = 'button';
+      btn.textContent = '点重试';
+      btn.addEventListener('click', function(){ retryMessage(m); });
+      bubble.appendChild(btn);
+    }
   }
   wrap.appendChild(bubble);
-  if (m.role === 'assistant' && (m.usage || m.error || m.stopped)){
+  if (m.role === 'assistant' && (m.usage || (m.stopped && m.content))){
     var meta = document.createElement('div');
     meta.className = 'meta';
-    if (m.error) meta.textContent = m.error;
-    else if (m.usage) meta.textContent = usageText(m.usage) + (m.model ? ' · ' + m.model : '');
-    else if (m.stopped) meta.textContent = '已停止';
+    if (m.usage) meta.textContent = usageText(m.usage) + (m.model ? ' · ' + m.model : '');
+    else if (m.stopped && m.content) meta.textContent = '已停止';
     wrap.appendChild(meta);
   }
   return wrap;
@@ -1223,6 +1248,10 @@ function setBusy(b){
   btn.innerHTML = b ? STOP_ICON : SEND_ICON;
   $('#input').placeholder = b ? '正在说…（点右边停）' : '说点什么…';
 }
+function stopCurrent(){
+  state.userStopped = true;
+  if (state.ctrl){ try { state.ctrl.abort(); } catch (e){} }
+}
 function nearBottom(){
   var m = $('#messages');
   return m.scrollHeight - m.scrollTop - m.clientHeight < 90;
@@ -1279,180 +1308,342 @@ function buildHistory(s){
   }
   return out.slice(-40);
 }
-function send(text, opts){
-  opts = opts || {};
+function failureText(out, n){
+  if (out && out.status === 429) return '现在太挤了（已收到 ' + n + ' 字）·';
+  if (out && out.status >= 500) return '服务器出问题了（HTTP ' + out.status + '，已收到 ' + n + ' 字）·';
+  if (n === 0) return '连接失败（已收到 0 字）·';
+  return '连接中断（已收到 ' + n + ' 字）·';
+}
+function send(text){
   if (state.busy) return;
   text = (text || '').trim();
   var s = cur();
-  var atts = opts.retry ? [] : state.pending.slice();
-  var retryHasAtt = false;
-  var retryImages = false;
-  if (opts.retry){
-    for (var k = s.messages.length - 1; k >= 0; k--){
-      if (s.messages[k].role === 'user'){
-        var ua = s.messages[k].attachments || [];
-        retryHasAtt = ua.length > 0;
-        for (var q = 0; q < ua.length; q++) if (ua[q].kind === 'image') retryImages = true;
-        break;
-      }
-    }
-  }
-  if (!text && !atts.length && !retryHasAtt) return;
+  var atts = state.pending.slice();
+  if (!text && !atts.length) return;
   if (!state.key){ updateKeyState(); $('#welcome').classList.add('open'); $('#welcomeKey').focus(); return; }
   if (!s.model){ toast('先选个模型'); openSheet('modelSheet'); return; }
+  var hasImage = false;
+  for (var ai = 0; ai < atts.length; ai++) if (atts[ai].kind === 'image') hasImage = true;
+  if (hasImage && !modelLooksVision(s.model)){ toast('这个模型看不了图，换一个再发'); return; }
 
-  var hasImage = retryImages;
-  if (!opts.retry){
-    for (var ai = 0; ai < atts.length; ai++) if (atts[ai].kind === 'image') hasImage = true;
+  s.messages.push({ role: 'user', content: text, at: Date.now(), attachments: atts });
+  if (!s.title || s.title === '新对话'){
+    var titleSrc = text || (atts[0] && atts[0].name) || '附件';
+    s.title = titleSrc.replace(/\s+/g, ' ').slice(0, 18);
   }
-  if (hasImage && !modelLooksVision(s.model)){
-    toast('这个模型看不了图，换一个再发');
-    return;
-  }
-
-  if (!opts.retry){
-    s.messages.push({ role: 'user', content: text, at: Date.now(), attachments: atts });
-    if (!s.title || s.title === '新对话'){
-      var titleSrc = text || (atts[0] && atts[0].name) || '附件';
-      s.title = titleSrc.replace(/\s+/g, ' ').slice(0, 18);
-    }
-    state.pending = [];
-    renderPending();
-  }
-  var history = buildHistory(s);
-  var idx = s.messages.length;
-  var am = { role: 'assistant', content: '', usage: null, model: s.model, at: Date.now(), streaming: true };
+  state.pending = [];
+  renderPending();
+  var am = {
+    role: 'assistant', content: '', usage: null, model: s.model, at: Date.now(),
+    streaming: true, phase: 'sending', attempt: 0, autoTried: false,
+    error: '', retryable: false, status: ''
+  };
   s.messages.push(am);
   s.updatedAt = Date.now();
   persist();
   renderSessions();
   renderMessages();
   $('#messages').scrollTop = $('#messages').scrollHeight;
-
-  setBusy(true);
-  var ctrl = new AbortController();
-  state.ctrl = ctrl;
-  var startedAt = performance.now();
-  var firstAt = null;
-  var local = { model: s.model, firstMs: null, totalMs: null, usage: null, chars: 0 };
-  window.__mmStats = local;
-
-  fetch(API + '/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + state.key
-    },
-    body: JSON.stringify({
-      model: s.model,
-      messages: history,
-      stream: true,
-      stream_options: { include_usage: true }
-    }),
-    signal: ctrl.signal
-  })
-  .then(function(res){
-    if (!res.ok){
-      var err = new Error('HTTP ' + res.status);
-      err.status = res.status;
-      return res.text().then(function(txt){
-        console.warn('chat error', res.status, txt.slice(0, 400));
-        throw err;
-      }, function(){ throw err; });
+  runChat(s, am, {});
+}
+function retryMessage(am){
+  if (state.busy) return;
+  var s = null;
+  for (var si = 0; si < state.sessions.length; si++){
+    if (state.sessions[si].messages.indexOf(am) >= 0){ s = state.sessions[si]; break; }
+  }
+  if (!s || am.role !== 'assistant' || !am.retryable) return;
+  am.autoTried = true; // 手动重试不再自动重试
+  runChat(s, am, { retry: true });
+}
+// 一次请求：25 秒没首字 / 出字后 30 秒没新数据，都 abort
+function streamOnce(s, am, attempt){
+  return new Promise(function(resolve){
+    var ctrl = new AbortController();
+    state.ctrl = ctrl;
+    var timeoutReason = '';
+    var firstTimer = setTimeout(function(){
+      timeoutReason = 'first';
+      try { ctrl.abort(); } catch (e){}
+    }, 25000);
+    var stallTimer = null;
+    function armStall(){
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(function(){
+        timeoutReason = 'stall';
+        try { ctrl.abort(); } catch (e){}
+      }, 30000);
     }
-    if (!res.body) throw new Error('没有回复流');
-    var reader = res.body.getReader();
-    var decoder = new TextDecoder();
-    var buf = '';
-
-    function pump(){
-      return reader.read().then(function(r){
-        if (r.done) return;
-        buf += decoder.decode(r.value, { stream: true });
-        var nl;
-        while ((nl = buf.indexOf('\n')) >= 0){
-          var line = buf.slice(0, nl).replace(/\r$/, '');
-          buf = buf.slice(nl + 1);
-          if (line.indexOf('data:') !== 0) continue;
-          var raw = line.slice(5).trim();
-          if (!raw || raw === '[DONE]') continue;
-          var obj = null;
-          try { obj = JSON.parse(raw); } catch (e){ continue; }
-          if (obj.error){
-            var em = new Error(typeof obj.error === 'string' ? obj.error : (obj.error.message || '上游出错'));
-            em.streamError = true;
-            throw em;
-          }
-          var choice = obj.choices && obj.choices[0];
-          var delta = choice && choice.delta;
-          if (delta && typeof delta.content === 'string' && delta.content){
-            if (firstAt === null){
-              firstAt = performance.now();
-              local.firstMs = Math.round(firstAt - startedAt);
+    var startedAt = performance.now();
+    var firstAt = null;
+    var idx = s.messages.indexOf(am);
+    var usage = null;
+    var badLines = 0;
+    var finished = false;
+    var local = { model: s.model, attempt: attempt, firstMs: null, totalMs: null, usage: null, chars: 0 };
+    window.__mmStats = local;
+    function done(result){
+      if (finished) return;
+      finished = true;
+      clearTimeout(firstTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+      state.ctrl = null;
+      local.totalMs = Math.round(performance.now() - startedAt);
+      local.firstMs = firstAt ? Math.round(firstAt - startedAt) : null;
+      local.chars = am.content.length;
+      local.usage = usage;
+      resolve(result);
+    }
+    (async function(){
+      var reader = null;
+      try {
+        var res = await fetch(API + '/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + state.key
+          },
+          body: JSON.stringify({
+            model: s.model,
+            messages: buildHistory(s),
+            stream: true,
+            stream_options: { include_usage: true }
+          }),
+          signal: ctrl.signal
+        });
+        if (!res.ok){
+          var txt = '';
+          try { txt = await res.text(); } catch (e){}
+          var err = new Error('HTTP ' + res.status);
+          err.status = res.status;
+          console.warn('[chat] HTTP ' + res.status + '：' + txt.slice(0, 300));
+          throw err;
+        }
+        if (!res.body) throw new Error('没有回复流');
+        reader = res.body.getReader();
+        var decoder = new TextDecoder();
+        var buf = '';
+        while (true){
+          var r = await reader.read();
+          if (r.done) break;
+          buf += decoder.decode(r.value, { stream: true });
+          if (am.content) armStall();
+          var nl;
+          while ((nl = buf.indexOf('\n')) >= 0){
+            var line = buf.slice(0, nl).replace(/\r$/, '');
+            buf = buf.slice(nl + 1);
+            if (line.indexOf('data:') !== 0) continue;
+            var raw = line.slice(5).trim();
+            if (!raw || raw === '[DONE]') continue;
+            var obj = null;
+            try { obj = JSON.parse(raw); } catch (e){ badLines++; continue; }
+            if (obj.error){
+              throw new Error(typeof obj.error === 'string' ? obj.error : (obj.error.message || '上游出错'));
             }
-            am.content += delta.content;
-            local.chars = am.content.length;
-            setStreamingText(idx, am.content);
-            stickScroll();
-          }
-          if (obj.usage){
-            am.usage = obj.usage;
-            local.usage = obj.usage;
+            var choice = obj.choices && obj.choices[0];
+            var delta = choice && choice.delta;
+            if (delta && typeof delta.content === 'string' && delta.content){
+              if (!firstAt){
+                firstAt = performance.now();
+                local.firstMs = Math.round(firstAt - startedAt);
+                clearTimeout(firstTimer);
+                am.phase = 'streaming';
+                am.status = '';
+              }
+              am.content += delta.content;
+              local.chars = am.content.length;
+              setStreamingText(idx, am.content);
+              stickScroll();
+              armStall();
+            }
+            if (obj.usage) usage = obj.usage;
           }
         }
-        return pump();
-      });
+        if (!am.content){
+          done({ ok: false, reason: badLines ? 'bad-stream' : 'empty', status: 0 });
+          return;
+        }
+        done({ ok: true, usage: usage });
+      } catch (e){
+        var status = e && e.status ? e.status : 0;
+        var reason = 'network';
+        if (state.userStopped) reason = 'user';
+        else if (timeoutReason === 'first') reason = 'first-timeout';
+        else if (timeoutReason === 'stall') reason = 'stall-timeout';
+        else if (status) reason = 'http-' + status;
+        else if (navigator.onLine === false) reason = 'offline';
+        done({
+          ok: false,
+          reason: reason,
+          status: status,
+          auth: status === 401 || status === 403,
+          userStop: !!state.userStopped,
+          human: status ? humanError({ status: status }) : ''
+        });
+      } finally {
+        try { if (reader) reader.releaseLock(); } catch (e){}
+      }
+    })();
+  });
+}
+async function runChat(s, am, opts){
+  opts = opts || {};
+  if (state.busy) return;
+  if (!state.key){ updateKeyState(); $('#welcome').classList.add('open'); $('#welcomeKey').focus(); return; }
+  if (!s.model){ toast('先选个模型'); openSheet('modelSheet'); return; }
+  var isRetry = !!opts.retry;
+  var base = isRetry ? (am.content || '') : '';
+  if (isRetry) am.autoTried = true;
+  state.userStopped = false;
+  am.error = '';
+  am.retryable = false;
+  am.stopped = false;
+  am.status = '';
+  am.phase = 'sending';
+  am.streaming = true;
+  am.attempt = 0;
+  am.usage = null;
+  setBusy(true);
+  var finalOk = false;
+  try {
+    while (true){
+      am.attempt++;
+      am.content = '';
+      am.usage = null;
+      am.error = '';
+      am.retryable = false;
+      am.stopped = false;
+      am.streaming = true;
+      am.phase = 'sending';
+      am.status = am.attempt > 1 ? '正在重试…' : '';
+      renderMessages();
+      var msgsEl = $('#messages');
+      if (msgsEl) msgsEl.scrollTop = msgsEl.scrollHeight;
+      console.info('[chat] 第 ' + am.attempt + ' 次请求 · ' + s.model + (isRetry && am.attempt === 1 ? '（手动重试）' : ''));
+      var out = await streamOnce(s, am, am.attempt);
+      if (out.ok){
+        am.phase = 'done';
+        am.streaming = false;
+        am.error = '';
+        am.retryable = false;
+        am.status = '';
+        am.usage = out.usage || am.usage;
+        finalOk = true;
+        break;
+      }
+      if (out.userStop){
+        am.streaming = false;
+        am.phase = 'stopped';
+        am.stopped = true;
+        am.error = '';
+        am.retryable = false;
+        am.status = '';
+        if (!am.content && base) am.content = base;
+        console.info('[chat] 用户停止 · 已收到 ' + am.content.length + ' 字');
+        break;
+      }
+      var chars = am.content.length;
+      console.warn('[chat] 第 ' + am.attempt + ' 次失败：' + out.reason + ' · 已收到 ' + chars + ' 字');
+      if (out.auth){
+        am.streaming = false;
+        am.phase = 'failed';
+        am.error = out.human || 'key 不对或者过期了，点右上角齿轮换一个。';
+        am.retryable = false;
+        am.status = '';
+        showKeyError('key 不对或者过期了');
+        break;
+      }
+      if (chars === 0 && !am.autoTried){
+        am.autoTried = true;
+        am.phase = 'retrying';
+        am.streaming = true;
+        am.status = '连接断了，2 秒后自动重试…';
+        am.error = '';
+        am.retryable = false;
+        renderMessages();
+        console.info('[chat] 零字失败（' + out.reason + '），2 秒后自动重试一次');
+        var deadline = Date.now() + 2000;
+        while (Date.now() < deadline && !state.userStopped) await sleep(200);
+        if (state.userStopped){
+          am.streaming = false;
+          am.phase = 'stopped';
+          am.stopped = true;
+          am.status = '';
+          if (!am.content && base) am.content = base;
+          console.info('[chat] 自动重试等待中被停止');
+          break;
+        }
+        base = base || am.content;
+        continue;
+      }
+      am.streaming = false;
+      am.phase = 'failed';
+      if (!am.content && base) am.content = base;
+      var n = am.content.length;
+      am.error = failureText(out, n);
+      am.retryable = true;
+      am.status = '';
+      console.warn('[chat] 最终失败：' + am.error + '（' + out.reason + '）');
+      break;
     }
-    return pump();
-  })
-  .then(function(){
+  } catch (e){
     am.streaming = false;
-    if (!am.content){
-      am.error = '这次没收到内容，再试一次。';
-    }
-    local.totalMs = Math.round(performance.now() - startedAt);
-    console.info('[chat] ' + local.model + ' 首字 ' + local.firstMs + 'ms · 结束 ' + local.totalMs + 'ms · ' + local.chars + ' 字' +
-      (local.usage && local.usage.total_tokens != null ? ' · ' + local.usage.total_tokens + ' tokens' : ''));
-  })
-  .catch(function(e){
-    am.streaming = false;
-    local.totalMs = Math.round(performance.now() - startedAt);
-    if (e && e.name === 'AbortError'){
-      am.stopped = true;
-      if (!am.content) am.error = '停了，还没开始回。';
-    } else if (e && (e.status === 401 || e.status === 403)){
-      am.error = humanError(e);
-      showKeyError('key 不对或者过期了');
-    } else {
-      am.error = (e && e.streamError) ? '回复断了一下：' + e.message : humanError(e);
-    }
-    console.warn('chat fail', e);
-  })
-  .then(function(){
-    setBusy(false);
+    am.phase = 'failed';
+    if (!am.content && base) am.content = base;
+    am.error = '连接中断（已收到 ' + am.content.length + ' 字）·';
+    am.retryable = true;
+    am.status = '';
+    console.warn('[chat] runChat 未捕获异常', e);
+  } finally {
     state.ctrl = null;
-    if (am.streaming) am.streaming = false;
+    state.userStopped = false;
+    if (am.streaming){
+      am.streaming = false;
+      if (am.phase !== 'done' && am.phase !== 'stopped') am.phase = 'failed';
+    }
+    if (am.phase === 'failed' && !am.error){
+      am.error = '连接中断（已收到 ' + am.content.length + ' 字）·';
+      am.retryable = true;
+    }
+    am.status = '';
     s.updatedAt = Date.now();
+    setBusy(false);
     persist();
     renderSessions();
     renderMessages();
-    $('#messages').scrollTop = $('#messages').scrollHeight;
+    var mm = $('#messages');
+    if (mm) mm.scrollTop = mm.scrollHeight;
     updateModelBtn();
-  });
-}
-function retryLast(){
-  if (state.busy) return;
-  var s = cur();
-  var i = s.messages.length - 1;
-  while (i >= 0 && s.messages[i].role === 'assistant' && s.messages[i].error) i--;
-  s.messages = s.messages.slice(0, i + 1);
-  var lastUser = null;
-  for (var j = s.messages.length - 1; j >= 0; j--){
-    if (s.messages[j].role === 'user'){ lastUser = s.messages[j]; break; }
+    if (finalOk){
+      console.info('[chat] 完成 · ' + s.model + ' · ' + am.content.length + ' 字' +
+        (am.usage && am.usage.total_tokens != null ? ' · ' + am.usage.total_tokens + ' tokens' : ''));
+    }
   }
-  if (!lastUser){ renderMessages(); return; }
-  send(lastUser.content, { retry: true });
 }
+function settleStuckMessages(){
+  if (state.busy) return;
+  var changed = false;
+  for (var si = 0; si < state.sessions.length; si++){
+    var ms = state.sessions[si].messages || [];
+    for (var i = 0; i < ms.length; i++){
+      var m = ms[i];
+      if (m && m.role === 'assistant' && m.streaming){
+        m.streaming = false;
+        m.phase = 'failed';
+        m.error = '连接中断（已收到 ' + ((m.content || '').length) + ' 字）·';
+        m.retryable = true;
+        m.status = '';
+        changed = true;
+      }
+    }
+  }
+  if (changed){
+    persist();
+    renderSessions();
+    renderMessages();
+  }
+}
+
 
 // ---------- 弹层 ----------
 function openSheet(id){
@@ -1545,10 +1736,7 @@ function bind(){
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); doSend(); }
   });
   $('#btnSend').addEventListener('click', function(){
-    if (state.busy){
-      if (state.ctrl){ try { state.ctrl.abort(); } catch (e){} }
-      return;
-    }
+    if (state.busy){ stopCurrent(); return; }
     doSend();
   });
   $('#messages').addEventListener('scroll', function(){
@@ -1556,6 +1744,7 @@ function bind(){
   });
 }
 function doSend(){
+  if (state.busy) return;
   var text = $('#input').value;
   if (!text.trim() && !state.pending.length) return;
   $('#input').value = '';
@@ -1721,8 +1910,18 @@ function init(){
   if (normalizeSessionModels()) persist();
   updateModelBtn();
   renderSessions();
-  window.addEventListener('online', function(){ toast('网络回来了'); });
-  window.addEventListener('offline', function(){ toast('手机断网了'); });
+  window.addEventListener('online', function(){
+    toast('网络回来了');
+    var wasOffline = state.offlineAt;
+    state.offlineAt = 0;
+    if (wasOffline && state.busy && state.ctrl){ try { state.ctrl.abort(); } catch (e){} }
+    setTimeout(settleStuckMessages, 600);
+  });
+  window.addEventListener('offline', function(){
+    toast('手机断网了');
+    state.offlineAt = Date.now();
+    if (state.busy && state.ctrl){ try { state.ctrl.abort(); } catch (e){} }
+  });
 }
 init();
 })();
