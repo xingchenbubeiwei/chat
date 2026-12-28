@@ -15,7 +15,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#f7f5f0">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' blob:; worker-src 'self' blob:; connect-src 'self' https://api2.laozhang.ai; manifest-src 'self'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' blob:; worker-src 'self' blob:; connect-src 'self' https: http:; manifest-src 'self'; base-uri 'none'">
 <title>聊天</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231d7a6b'/%3E%3Cpath d='M17 20h30a6 6 0 0 1 6 6v13a6 6 0 0 1-6 6H33l-9 7v-7h-7a6 6 0 0 1-6-6V26a6 6 0 0 1 6-6z' fill='%23fdfbf6'/%3E%3C/svg%3E">
 <style>
@@ -71,12 +71,12 @@ header{
 .newbtn:active{background:var(--accent-soft)}
 
 /* 警告条 */
-#keyWarn{
+#keyWarn,#modelWarn{
   display:none;margin:0;padding:9px 14px;background:#fdeeea;color:#8f3228;
   font-size:13px;border-bottom:1px solid #f3d3cc;
 }
-#keyWarn.show{display:block}
-#keyWarn button{border:0;background:transparent;color:#8f3228;font-weight:700;text-decoration:underline;padding:0 2px}
+#keyWarn.show,#modelWarn.show{display:block}
+#keyWarn button,#modelWarn button{border:0;background:transparent;color:#8f3228;font-weight:700;text-decoration:underline;padding:0 2px}
 
 /* 消息区 */
 main{
@@ -176,7 +176,7 @@ main{
   background:var(--bg);border-radius:22px 22px 0 0;display:flex;flex-direction:column;
   padding-bottom:env(safe-area-inset-bottom);animation:up .2s ease-out;
 }
-#settingsSheet .panel{height:auto;max-height:86dvh}
+#settingsSheet .panel{height:auto;max-height:86dvh;overflow-y:auto}
 @keyframes up{from{transform:translateY(18px);opacity:.6}to{transform:none;opacity:1}}
 .panel-top{display:flex;align-items:center;gap:8px;padding:12px 14px 6px}
 .panel-title{font-size:17px;font-weight:650;flex:1}
@@ -187,6 +187,13 @@ main{
   background:var(--panel);font-size:16px;outline:none;
 }
 #modelSearch:focus{border-color:var(--accent)}
+.manualrow{display:flex;gap:8px;padding:0 14px 8px}
+.manualrow input{
+  flex:1;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;
+  background:var(--panel);font-size:15px;outline:none;
+}
+.manualrow input:focus{border-color:var(--accent)}
+.manualrow button{flex:0 0 auto;font-size:14px;padding:0 14px;min-height:42px}
 .modellist{flex:1;overflow-y:auto;padding:0 8px 8px;-webkit-overflow-scrolling:touch}
 .model-item{
   width:100%;text-align:left;border:0;background:transparent;border-radius:12px;
@@ -242,7 +249,7 @@ main{
 .set-block input:focus{border-color:var(--accent)}
 .row{display:flex;gap:8px}
 .row button{flex:1}
-#btnSaveKey{background:var(--accent);color:#fff;border:0;border-radius:12px;padding:12px;font-weight:650;min-height:44px}
+#btnSaveKey,#btnSaveApi{background:var(--accent);color:#fff;border:0;border-radius:12px;padding:12px;font-weight:650;min-height:44px}
 .small{font-size:12px;line-height:1.5;margin-top:8px}
 .about{padding:4px 16px calc(16px + env(safe-area-inset-bottom));font-size:11px;color:#a2a8a2}
 
@@ -304,6 +311,7 @@ main{
       <button class="newbtn" id="btnNew">＋ 新对话</button>
     </div>
     <div id="keyWarn">key 好像不对了 · <button id="warnFix">点这里换一个</button></div>
+    <div id="modelWarn">这个模型在新接口里没有 · <button id="modelWarnFix">点这里重选</button></div>
   </header>
 
   <main id="messages">
@@ -364,6 +372,10 @@ main{
     <div class="searchwrap">
       <input id="modelSearch" type="search" placeholder="搜一下，比如 opus、gpt、claude" autocomplete="off" autocapitalize="off" spellcheck="false">
     </div>
+    <div class="manualrow">
+      <input id="manualModel" type="text" placeholder="模型名（手动）" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="button" id="btnManualModel" class="ghost">使用</button>
+    </div>
     <div class="modellist" id="modelList"></div>
     <div class="panel-foot">
       <button class="ghost" id="btnRefreshModels">刷新列表</button>
@@ -381,6 +393,16 @@ main{
       <button class="iconbtn" data-close aria-label="关上">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
+    </div>
+    <div class="set-block">
+      <div class="set-label">接口地址</div>
+      <div id="apiState" class="muted" style="font-size:13px"></div>
+      <input id="apiInput" type="url" inputmode="url" placeholder="https://api2.laozhang.ai/v1" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="row">
+        <button id="btnSaveApi">保存地址</button>
+        <button id="btnResetApi" class="ghost">恢复默认</button>
+      </div>
+      <div class="small muted">OpenAI 兼容的 base 地址（到 /v1 为止），末尾斜杠会自动去掉；留空保存就回默认。</div>
     </div>
     <div class="set-block">
       <div class="set-label">key</div>
@@ -405,7 +427,7 @@ main{
       <div class="small muted">把当前这段对话存成 .md 文件。</div>
       <button id="btnExport" class="ghost" style="margin-top:10px;width:100%">导出为 Markdown</button>
     </div>
-    <div class="about">只连 laozhang.ai 这一处，别的地方都不去</div>
+    <div class="about">只连你填的这个接口，别的地方都不去</div>
   </div>
 </div>
 
@@ -435,19 +457,42 @@ main{
 (function(){
 'use strict';
 
-var API = 'https://api2.laozhang.ai/v1';
+var DEFAULT_API = 'https://api2.laozhang.ai/v1';
 var LS = {
   key: 'mm_key_v1',
   sessions: 'mm_sessions_v2',
   models: 'mm_models_v2',
-  lastModel: 'mm_last_model_v1'
+  lastModel: 'mm_last_model_v1',
+  base: 'mm_api_base_v1'
 };
+
+function normalizeBase(raw){
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return DEFAULT_API;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) s = 'https://' + s;
+  s = s.replace(/\/+$/, '');
+  try {
+    var u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+  } catch (e){ return ''; }
+  return s;
+}
+function loadApiBase(){
+  var raw = '';
+  try { raw = localStorage.getItem(LS.base) || ''; } catch (e){}
+  return normalizeBase(raw) || DEFAULT_API;
+}
+function apiUrl(path){
+  return state.apiBase.replace(/\/+$/, '') + path;
+}
 
 function $(sel, root){ return (root || document).querySelector(sel); }
 function $all(sel, root){ return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
 
 var state = {
   key: '',
+  apiBase: DEFAULT_API,
+  modelsStatus: 'idle',
   sessions: [],
   currentId: '',
   models: [],
@@ -595,6 +640,7 @@ function switchSession(id){
   renderSessions();
   renderMessages();
   updateModelBtn();
+  updateModelWarning();
   closeOverlays();
   afterSwitch();
 }
@@ -611,7 +657,7 @@ function deleteSession(id){
     if (!state.sessions.length) state.sessions.push(newSession(target.model));
     state.currentId = state.sessions[0].id;
   }
-  persist(); renderSessions(); renderMessages(); updateModelBtn();
+  persist(); renderSessions(); renderMessages(); updateModelBtn(); updateModelWarning();
 }
 function clearCurrent(){
   if (state.busy){ toast('先停一下再说'); return; }
@@ -638,6 +684,8 @@ function updateKeyState(){
   var el = $('#keyState');
   if (state.key) el.textContent = '已保存（尾号 ' + keyTail(state.key) + '）';
   else el.textContent = '还没填';
+  var ae = $('#apiState');
+  if (ae) ae.textContent = '当前接口：' + state.apiBase;
   $('#welcome').classList.toggle('open', !state.key);
 }
 function showKeyError(msg){
@@ -652,6 +700,7 @@ function saveKey(raw, quiet){
   if (k.length < 20){ toast('这串看着短了，检查一下是不是没复制全'); return false; }
   state.key = k;
   try { localStorage.setItem(LS.key, k); } catch (e){ console.warn(e); }
+  resetManualModelFlags();
   updateKeyState();
   $('#keyInput').value = '';
   $('#welcomeKey').value = '';
@@ -703,9 +752,10 @@ function pasteFromClipboard(input){
 // ---------- 模型 ----------
 function loadCachedModels(){
   var c = readLS(LS.models, null);
-  if (c && Array.isArray(c.ids) && c.tail === (state.key ? state.key.slice(-6) : '')){
+  if (c && Array.isArray(c.ids) && c.tail === (state.key ? state.key.slice(-6) : '') && c.base === state.apiBase){
     state.models = c.ids.map(function(id){ return { id: id }; });
     state.modelsAt = c.at || 0;
+    state.modelsStatus = 'ok';
     return true;
   }
   return false;
@@ -716,25 +766,47 @@ function defaultModel(){
   for (var i = 0; i < prefer.length; i++) if (ids.indexOf(prefer[i]) >= 0) return prefer[i];
   return ids[0] || '';
 }
-// 只补缺失/失效的会话模型，有效的不动
+// 只补空的会话模型；已有但不是新接口的，不偷偷改，留给提示让用户重选
 function normalizeSessionModels(){
   if (!state.models.length) return false;
-  var ids = state.models.map(function(m){ return m.id; });
   var fallback = defaultModel();
   var changed = false;
   for (var i = 0; i < state.sessions.length; i++){
     var ss = state.sessions[i];
-    if (!ss.model || ids.indexOf(ss.model) < 0){
+    if (!ss.model){
       ss.model = fallback;
       changed = true;
     }
   }
   return changed;
 }
+function resetManualModelFlags(){
+  for (var i = 0; i < state.sessions.length; i++) state.sessions[i].modelManual = false;
+}
+function modelMissing(s){
+  if (!s || !s.model) return false;
+  if (!state.models.length) return false; // 列表没取到：允许手动模型名
+  if (s.modelManual) return false;
+  for (var i = 0; i < state.models.length; i++) if (state.models[i].id === s.model) return false;
+  return true;
+}
+function updateModelWarning(){
+  var el = $('#modelWarn');
+  if (!el) return;
+  el.classList.toggle('show', modelMissing(cur()));
+}
+function modelErrorText(e){
+  if (e && e.status === 404) return '这个接口没有 /models（HTTP 404）';
+  if (e && e.status) return '接口报错（HTTP ' + e.status + '）';
+  if (e && /列表是空的/.test(e.message || '')) return '接口没返回模型';
+  if (navigator.onLine === false) return '手机没网';
+  return '连不上这个接口，检查地址或网络';
+}
 function loadModels(force){
   if (!state.key) return;
+  state.modelsStatus = 'loading';
   $('#modelHint').textContent = '正在取列表…';
-  fetch(API + '/models', { headers: { Authorization: 'Bearer ' + state.key } })
+  fetch(apiUrl('/models'), { headers: { Authorization: 'Bearer ' + state.key } })
     .then(function(r){
       if (!r.ok){
         var err = new Error('HTTP ' + r.status);
@@ -748,33 +820,83 @@ function loadModels(force){
       if (!ids.length) throw new Error('列表是空的');
       state.models = ids.map(function(id){ return { id: id }; });
       state.modelsAt = Date.now();
-      writeLS(LS.models, { tail: state.key.slice(-6), at: state.modelsAt, ids: ids });
+      state.modelsStatus = 'ok';
+      writeLS(LS.models, { tail: state.key.slice(-6), at: state.modelsAt, ids: ids, base: state.apiBase });
       if (normalizeSessionModels()) persist();
       updateModelBtn(); renderModelList(); renderSessions();
       $('#modelHint').textContent = '';
       hideKeyError();
+      updateModelWarning();
+      var missing = 0;
+      for (var mi = 0; mi < state.sessions.length; mi++) if (modelMissing(state.sessions[mi])) missing++;
+      if (missing) toast('这个模型在新接口里没有（' + missing + ' 个会话），点顶部模型按钮重选');
     })
     .catch(function(e){
       console.warn('models', e);
+      state.modelsStatus = 'failed';
+      var msg = modelErrorText(e);
       if (e.status === 401 || e.status === 403){
         showKeyError('key 不对或者过期了');
-        $('#modelHint').textContent = 'key 不对，换一个再试';
+        $('#modelHint').textContent = 'key 不对，换一个再试；也可以手动填模型名';
       } else if (state.models.length){
-        $('#modelHint').textContent = '刷新失败，先用旧的';
+        $('#modelHint').textContent = '刷新失败，先用旧的；也可以手动填模型名';
       } else {
-        $('#modelHint').textContent = navigator.onLine === false ? '手机没网' : '列表没取到，点刷新再试';
+        $('#modelHint').textContent = msg + '；可以手动填模型名';
+        toast(msg + '；可以手动填模型名');
       }
+      updateModelWarning();
+      renderModelList();
     });
 }
 function setModel(id){
   var s = cur();
   s.model = id;
+  s.modelManual = false;
   s.updatedAt = Date.now();
   persist();
   updateModelBtn();
   renderSessions();
+  updateModelWarning();
   closeOverlays();
   if (hasPendingImage() && !modelLooksVision(id)) toast('这个模型看不了图，换一个再发');
+}
+function useManualModel(){
+  var v = ($('#manualModel').value || '').trim();
+  if (!v){ toast('先填一个模型名'); return; }
+  var s = cur();
+  s.model = v;
+  s.modelManual = true;
+  s.updatedAt = Date.now();
+  persist();
+  updateModelBtn();
+  renderSessions();
+  updateModelWarning();
+  closeOverlays();
+  toast('用上了：' + v);
+}
+function applyApiBase(raw){
+  var b = normalizeBase(raw);
+  if (!b){ toast('接口地址不对，要像 https://api.example.com/v1'); return false; }
+  var changed = b !== state.apiBase;
+  state.apiBase = b;
+  try { localStorage.setItem(LS.base, b); } catch (e){}
+  updateKeyState();
+  if (changed){
+    state.models = [];
+    state.modelsAt = 0;
+    state.modelsStatus = 'loading';
+    resetManualModelFlags();
+    try { localStorage.removeItem(LS.models); } catch (e){}
+    updateModelBtn();
+    renderModelList();
+    renderSessions();
+    updateModelWarning();
+    loadModels(true);
+    toast('接口地址换好了，正在拉新模型列表');
+  } else {
+    toast('接口地址没变');
+  }
+  return true;
 }
 function updateModelBtn(){
   var s = cur();
@@ -813,7 +935,7 @@ function renderModelList(){
     d.className = 'muted';
     d.style.padding = '20px 14px';
     d.style.fontSize = '14px';
-    d.textContent = state.models.length ? '没搜到，换个词试试' : '还没有列表，点下面刷新';
+    d.textContent = state.models.length ? '没搜到，换个词试试' : '还没有列表：可以点下面刷新，或直接在上面手动填模型名';
     list.appendChild(d);
   }
 }
@@ -1322,6 +1444,7 @@ function send(text){
   if (!text && !atts.length) return;
   if (!state.key){ updateKeyState(); $('#welcome').classList.add('open'); $('#welcomeKey').focus(); return; }
   if (!s.model){ toast('先选个模型'); openSheet('modelSheet'); return; }
+  if (modelMissing(s)){ toast('这个模型在新接口里没有，换一个再发'); openSheet('modelSheet'); return; }
   var hasImage = false;
   for (var ai = 0; ai < atts.length; ai++) if (atts[ai].kind === 'image') hasImage = true;
   if (hasImage && !modelLooksVision(s.model)){ toast('这个模型看不了图，换一个再发'); return; }
@@ -1397,7 +1520,7 @@ function streamOnce(s, am, attempt){
     (async function(){
       var reader = null;
       try {
-        var res = await fetch(API + '/chat/completions', {
+        var res = await fetch(apiUrl('/chat/completions'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1652,11 +1775,13 @@ function openSheet(id){
   el.classList.add('open');
   el.setAttribute('aria-hidden', 'false');
   if (id === 'modelSheet'){
+    $('#manualModel').value = cur().modelManual ? cur().model : '';
     renderModelList();
     setTimeout(function(){ $('#modelSearch').focus(); }, 60);
   }
   if (id === 'settingsSheet'){
     $('#keyInput').value = '';
+    $('#apiInput').value = state.apiBase;
     updateKeyState();
   }
 }
@@ -1688,13 +1813,31 @@ function bind(){
     var prevModel = cur().model;
     state.sessions = [newSession(prevModel)];
     state.currentId = state.sessions[0].id;
-    persist(); renderSessions(); renderMessages(); updateModelBtn();
+    persist(); renderSessions(); renderMessages(); updateModelBtn(); updateModelWarning();
     toast('清干净了');
   });
   $('#btnClearKey').addEventListener('click', clearKey);
   $('#btnSaveKey').addEventListener('click', function(){
     saveKey($('#keyInput').value);
   });
+  $('#btnSaveApi').addEventListener('click', function(){
+    if (applyApiBase($('#apiInput').value)) $('#apiInput').value = state.apiBase;
+  });
+  $('#btnResetApi').addEventListener('click', function(){
+    $('#apiInput').value = DEFAULT_API;
+    applyApiBase(DEFAULT_API);
+  });
+  $('#apiInput').addEventListener('keydown', function(e){
+    if (e.key === 'Enter'){
+      e.preventDefault();
+      if (applyApiBase($('#apiInput').value)) $('#apiInput').value = state.apiBase;
+    }
+  });
+  $('#btnManualModel').addEventListener('click', useManualModel);
+  $('#manualModel').addEventListener('keydown', function(e){
+    if (e.key === 'Enter'){ e.preventDefault(); useManualModel(); }
+  });
+  $('#modelWarnFix').addEventListener('click', function(){ openSheet('modelSheet'); });
   $('#warnFix').addEventListener('click', function(){ openSheet('settingsSheet'); });
   $('#btnRefreshModels').addEventListener('click', function(){ loadModels(true); });
   $('#modelSearch').addEventListener('input', renderModelList);
@@ -1892,6 +2035,7 @@ function setupPWA(){
 function init(){
   takeKeyFromHash();
   try { if (!state.key) state.key = localStorage.getItem(LS.key) || ''; } catch (e){ if (!state.key) state.key = ''; }
+  state.apiBase = loadApiBase();
   loadCachedModels();
   loadSessions();
   bind();
@@ -1910,6 +2054,7 @@ function init(){
   if (normalizeSessionModels()) persist();
   updateModelBtn();
   renderSessions();
+  updateModelWarning();
   window.addEventListener('online', function(){
     toast('网络回来了');
     var wasOffline = state.offlineAt;
